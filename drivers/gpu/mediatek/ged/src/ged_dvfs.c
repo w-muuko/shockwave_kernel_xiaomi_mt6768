@@ -27,6 +27,9 @@
 #include <linux/sched.h>
 #include <linux/sched/signal.h>
 #include <linux/vmalloc.h>
+#include <linux/proc_fs.h>
+#include <linux/seq_file.h>
+#include <linux/uaccess.h>
 
 #include "disp_session.h"
 #include "ged_dvfs.h"
@@ -2264,6 +2267,51 @@ GED_ERROR ged_dvfs_probe(int pid)
 	return GED_OK;
 }
 
+#ifdef ENABLE_COMMON_DVFS
+/*
+ * /proc/mali/dvfs_enable: the DVFS switch of older MediaTek kernels, which
+ * apps such as Scene look for. It drives the same flag as
+ * /sys/module/ged/parameters/gpu_dvfs_enable.
+ */
+static struct proc_dir_entry *ged_proc_mali_dir;
+
+static int ged_proc_dvfs_enable_show(struct seq_file *m, void *v)
+{
+	seq_printf(m, "dvfs_enabled: %d\n", gpu_dvfs_enable ? 1 : 0);
+	return 0;
+}
+
+static int ged_proc_dvfs_enable_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, ged_proc_dvfs_enable_show, NULL);
+}
+
+static ssize_t ged_proc_dvfs_enable_write(struct file *file,
+		const char __user *buffer, size_t count, loff_t *pos)
+{
+	unsigned int val;
+	int ret;
+
+	ret = kstrtouint_from_user(buffer, count, 0, &val);
+	if (ret)
+		return ret;
+	if (val > 1)
+		return -EINVAL;
+
+	gpu_dvfs_enable = val;
+	return count;
+}
+
+static const struct file_operations ged_proc_dvfs_enable_fops = {
+	.owner = THIS_MODULE,
+	.open = ged_proc_dvfs_enable_open,
+	.read = seq_read,
+	.write = ged_proc_dvfs_enable_write,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+#endif /* ENABLE_COMMON_DVFS */
+
 GED_ERROR ged_dvfs_system_init(void)
 {
 	mutex_init(&gsDVFSLock);
@@ -2371,6 +2419,11 @@ GED_ERROR ged_dvfs_system_init(void)
 	mtk_get_gpu_dvfs_cal_freq_fp = ged_get_gpu_dvfs_cal_freq;
 
 	spin_lock_init(&g_sSpinLock);
+
+	ged_proc_mali_dir = proc_mkdir("mali", NULL);
+	if (ged_proc_mali_dir)
+		proc_create("dvfs_enable", 0644, ged_proc_mali_dir,
+			&ged_proc_dvfs_enable_fops);
 #else
 	gpu_dvfs_enable = 0;
 #endif /* ENABLE_COMMON_DVFS */
@@ -2383,6 +2436,10 @@ void ged_dvfs_system_exit(void)
 #ifdef CONFIG_MTK_GPU_OPP_STATS_SUPPORT
 	ged_dvfs_deinit_opp_cost();
 #endif /* CONFIG_MTK_GPU_OPP_STATS_SUPPORT */
+#ifdef ENABLE_COMMON_DVFS
+	if (ged_proc_mali_dir)
+		remove_proc_subtree("mali", NULL);
+#endif /* ENABLE_COMMON_DVFS */
 	mutex_destroy(&gsDVFSLock);
 	mutex_destroy(&gsVSyncOffsetLock);
 }
